@@ -13,6 +13,9 @@ import {
   isSameOriginRequest,
 } from "@/app/utils/botProtection";
 
+// Covers the ~8 s sheet retry budget.
+export const maxDuration = 30;
+
 interface ExpaSignupResponse {
     person_id: number;
 }
@@ -95,7 +98,8 @@ export async function POST(req: NextRequest) {
     try {
       await updateGoogleSheet(userInfo, additionalInfo, expaRes.person_id);
     } catch (sheetErr) {
-      console.error("Google Sheet update failed:", describeError(sheetErr));
+      // Log only the person ID, never the row.
+      console.error("Google Sheet update failed:", { personId: expaRes.person_id, ...describeError(sheetErr) });
       // intentionally NOT failing the request
     }
 

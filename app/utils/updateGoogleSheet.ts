@@ -6,6 +6,21 @@ import { AdditionalUser, User } from "@/app/types/userType";
 import { getGoogleAccessToken } from "./googleAuth";
 import { LCMap, AllignmentMap } from "../constants/offices";
 import { entityConfig } from "../config/entity";
+import { describeError } from "./safeError";
+
+const RETRY_DELAYS_MS = [500, 1500];
+const REQUEST_TIMEOUT_MS = 4000;
+const SHEET_TIME_BUDGET_MS = 8000;
+const MIN_ATTEMPT_MS = 1000;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A timed-out request may still have been written, so a retry can duplicate a row.
+function isRetryable(err: unknown): boolean {
+  if (!axios.isAxiosError(err)) return false;
+  const status = err.response?.status;
+  return status === undefined || status === 429 || status >= 500;
+}
 
 // Stops cells being parsed as formulas: a leading ' makes Sheets store plain text.
 const FORMULA_TRIGGER = /^[\s=+\-@]/;
@@ -21,8 +36,6 @@ export async function updateGoogleSheet(
   additional: AdditionalUser,
   personId: number
 ) {
-  const accessToken = await getGoogleAccessToken();
-
   const fullName = `${user.first_name} ${user.last_name}`;
   const phone = `${user.country_code}${user.phone}`;
   const timestamp = new Date().toISOString();
@@ -59,6 +72,31 @@ export async function updateGoogleSheet(
     additional.referee
   ].map(toSafeCell);
 
+  const deadline = Date.now() + SHEET_TIME_BUDGET_MS;
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await appendRow(row, deadline);
+      return;
+    } catch (err) {
+      const delay = RETRY_DELAYS_MS[attempt - 1];
+      const canRetry =
+        delay !== undefined &&
+        isRetryable(err) &&
+        Date.now() + delay + MIN_ATTEMPT_MS <= deadline;
+
+      if (!canRetry) throw err;
+
+      console.warn("Google Sheet append failed, retrying:", { personId, attempt, ...describeError(err) });
+      await sleep(delay);
+    }
+  }
+}
+
+async function appendRow(row: (string | number)[], deadline: number) {
+  const timeLeft = () => Math.max(1, Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now()));
+  const accessToken = await getGoogleAccessToken(timeLeft());
+
   await axios.post(
     `https://sheets.googleapis.com/v4/spreadsheets/${process.env.GOOGLE_SHEET_ID}/values/${encodeURIComponent(entityConfig.googleSheet.appendRange)}:append`,
     {
@@ -73,6 +111,7 @@ export async function updateGoogleSheet(
         valueInputOption: "USER_ENTERED",
         insertDataOption: "INSERT_ROWS",
       },
+      timeout: timeLeft(),
     }
   );
 }
