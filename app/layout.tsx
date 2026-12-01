@@ -16,7 +16,6 @@ export const metadata: Metadata = {
   }
 };
 
-// Self-hosted, so browsers never contact Google Fonts.
 const lato = Lato({
   subsets: ["latin"],
   weight: ["300", "400", "700"],
